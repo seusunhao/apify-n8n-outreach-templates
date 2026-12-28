@@ -1,0 +1,280 @@
+{
+  "name": "Bulk Domain SEO, GEO & DMARC Audit (Apify -> Priority Leads Sheet)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Bulk Domain SEO, GEO & DMARC Audit -> Google Sheets\n\n**Setup (2 minutes):**\n1. Set `APIFY_TOKEN` in your n8n environment variables.\n2. Replace `domains` in **Configure Domains** (or swap it with a Google Sheets **Read Rows** node + Aggregate node for your own prospect list).\n3. Connect your Google Sheets credential and Sheet ID in the two **Append** nodes.\n\n**Cost & accuracy notes:**\n- `seusunhao/bulk-domain-seo-geo-audit` charges **$0.002 per live audited domain** (lower with Apify Store plan discounts); **WAF-blocked, dead, and unreachable domains are $0 free**.\n- Pure HTTP + DNS + Cloudflare DoH fallback + TLS (no Chromium, no proxies). High-WAF retail/media sites (`403`/`429`) are routed to the `Skipped_NonLive` tab so you never waste outreach on unverified pages.",
+        "height": 320,
+        "width": 490,
+        "color": 4
+      },
+      "id": "note-overview-02",
+      "name": "Setup & Billing Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        -250
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual-02",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-domains",
+              "name": "domains",
+              "value": "={{ [\"patagonia.com\", \"techcrunch.com\", \"bellroy.com\", \"posthog.com\", \"cal.com\", \"backlinko.com\"] }}",
+              "type": "array"
+            },
+            {
+              "id": "cfg-min-priority",
+              "name": "minLeadPriorityScore",
+              "value": 45,
+              "type": "number"
+            },
+            {
+              "id": "cfg-check-contact",
+              "name": "checkContactPage",
+              "value": false,
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-domains-02",
+      "name": "Configure Domains",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        100,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/seusunhao~bulk-domain-seo-geo-audit/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $json.domains, concurrency: 20, timeoutSecs: 6, maxHtmlKb: 750, checkContactPage: $json.checkContactPage, checkDkimCommonSelectors: true, includeFailedRows: true, onlyWithIssues: false }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "http-apify-domain-02",
+      "name": "Run Apify Bulk Domain Audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const minScore = Number($('Configure Domains').first()?.json?.minLeadPriorityScore ?? 45);\n\nconst out = [];\nfor (const item of $input.all()) {\n  const d = item.json || {};\n  const isLive = d.status === 'live';\n  const priority = Number(d.leadPriorityScore ?? 0);\n  const hasActionableGap = isLive && priority >= minScore && Boolean(d.icebreakerHook);\n\n  const gapTags = [];\n  if (d.hasMx && !d.hasSpf) gapTags.push('missing_spf');\n  if (d.hasMx && (!d.hasDmarc || d.dmarcPolicy === 'none')) gapTags.push('weak_dmarc');\n  if (Array.isArray(d.aiBotsBlocked) && d.aiBotsBlocked.length > 0) gapTags.push('blocks_ai_bots');\n  if (isLive && !d.hasLlmsTxt) gapTags.push('missing_llms_txt');\n  if (d.likelyCsrShell) gapTags.push('thin_js_shell');\n  if (Array.isArray(d.seoIssues) && d.seoIssues.length > 0) gapTags.push('seo_defects');\n\n  out.push({\n    json: {\n      domain: d.domain || '',\n      status: d.status || 'unknown',\n      charged: Boolean(d.charged),\n      httpStatus: d.httpStatus ?? null,\n      actionableLead: hasActionableGap,\n      leadPriorityScore: priority,\n      healthScore: d.healthScore ?? null,\n      gapTags: gapTags.join(', '),\n      cms: d.cms || '',\n      techStack: Array.isArray(d.techStack) ? d.techStack.join(', ') : '',\n      mxProvider: d.mxProvider || '',\n      spfPolicy: d.spfPolicy || '',\n      dmarcPolicy: d.dmarcPolicy || '',\n      hasLlmsTxt: Boolean(d.hasLlmsTxt),\n      contentSignal: d.contentSignal || '',\n      aiBotsBlocked: Array.isArray(d.aiBotsBlocked) ? d.aiBotsBlocked.join(', ') : '',\n      domainMatchedEmails: Array.isArray(d.domainMatchedEmails) ? d.domainMatchedEmails.join(', ') : '',\n      issuesSummary: d.issuesSummary || '',\n      icebreakerHook: d.icebreakerHook || '',\n      auditedAt: d.auditedAt || new Date().toISOString()\n    }\n  });\n}\n\nreturn out;"
+      },
+      "id": "code-format-domain-02",
+      "name": "Tag Gaps & Flatten Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-actionable-lead",
+              "leftValue": "={{ $json.actionableLead }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-actionable-02",
+      "name": "Live & Priority >= Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        820,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Audit_Priority_Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "sheets-priority-02",
+      "name": "Append to Audit_Priority_Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1080,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Healthy_Or_Blocked_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "sheets-log-02",
+      "name": "Append to Healthy_Or_Blocked_Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1080,
+        260
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configure Domains",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Domains": {
+      "main": [
+        [
+          {
+            "node": "Run Apify Bulk Domain Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Apify Bulk Domain Audit": {
+      "main": [
+        [
+          {
+            "node": "Tag Gaps & Flatten Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag Gaps & Flatten Fields": {
+      "main": [
+        [
+          {
+            "node": "Live & Priority >= Threshold?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live & Priority >= Threshold?": {
+      "main": [
+        [
+          {
+            "node": "Append to Audit_Priority_Leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append to Healthy_Or_Blocked_Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

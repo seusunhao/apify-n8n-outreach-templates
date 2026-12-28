@@ -1,0 +1,312 @@
+{
+  "name": "Chained Pipeline: Active Podcasts -> Custom Domain SEO/GEO/DMARC Enrichment",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Chained Pipeline: Podcast Outreach + Show Website Audit\n\n**What this does:**\n1. Pulls active podcasts with host emails from `seusunhao/podcast-outreach-leads`.\n2. Classifies emails (`named_business` vs `role_inbox` vs `freemail`) and extracts unique **non-hosting** show website domains (automatically skipping `podbean.com`, `simplecast.com`, `spotify.com`, `art19.com`, `linkedin.com`).\n3. Enriches those exact domains via `seusunhao/bulk-domain-seo-geo-audit` (CMS, tech stack, `/llms.txt`, AI crawler blocks, SPF/DMARC).\n4. Joins podcast metadata + website audit by domain into a single Google Sheet row so you get both a **podcast angle** (recent episode / sponsor signal) and a **technical audit angle** (e.g., DMARC `p=none` or missing `/llms.txt`).\n\n**Setup:** Set `APIFY_TOKEN` env var + your Google Sheet ID.",
+        "height": 330,
+        "width": 540,
+        "color": 6
+      },
+      "id": "note-overview-03",
+      "name": "Chained Pipeline Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        -260
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual-03",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-keywords-03",
+              "name": "keywords",
+              "value": "={{ [\"longevity\", \"marketing\"] }}",
+              "type": "array"
+            },
+            {
+              "id": "cfg-country-03",
+              "name": "country",
+              "value": "US",
+              "type": "string"
+            },
+            {
+              "id": "cfg-max-shows-03",
+              "name": "maxShowsPerKeyword",
+              "value": 20,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-config-03",
+      "name": "Configure Niche Keywords",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        100,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/seusunhao~podcast-outreach-leads/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ keywords: $json.keywords, country: $json.country, maxShowsPerKeyword: $json.maxShowsPerKeyword, activeWithinDays: 90, includeUnqualifiedRows: false }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "http-podcast-03",
+      "name": "Step 1: Fetch Active Podcasts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const FREEMAIL_DOMAINS = new Set([\n  'gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com',\n  'outlook.com', 'hotmail.com', 'live.com', 'icloud.com',\n  'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com'\n]);\n\nconst ROLE_EXACT = new Set([\n  'info', 'hello', 'hi', 'hey', 'contact', 'podcast', 'podcasts', 'show', 'shows',\n  'team', 'support', 'media', 'press', 'sales', 'marketing', 'admin', 'office',\n  'booking', 'bookings', 'ads', 'advertising', 'sponsorship', 'sponsorships',\n  'sponsors', 'partners', 'partnerships', 'editorial', 'news', 'pr', 'help',\n  'studio', 'production', 'producer', 'producers', 'inquiries', 'inquiry',\n  'general', 'mail', 'email', 'business', 'connect', 'feedback', 'questions',\n  'ask', 'listeners', 'community', 'radio', 'audio', 'network', 'hq', 'ops',\n  'growth', 'collab', 'collaborate', 'guest', 'guests', 'pitch', 'pitches',\n  'submissions', 'submit', 'events', 'social', 'content', 'brand',\n  'communications', 'comms', 'relations', 'customerservice', 'clientservices',\n  'customercare', 'service', 'services', 'helpdesk', 'inbox', 'talk', 'listen',\n  'newsletter', 'subscribe', 'host', 'hosts', 'digitalteam', 'podcastmanagement',\n  'ourideas'\n]);\n\nconst ROLE_PREFIX_RE = /^(info|hello|contact|podcast|support|media|press|team|sales|marketing|booking|sponsor|partner|editorial|studio|production|inquir|customer|help|admin|office|ask|radio|guest|pitch|news|pr|collab|business|connect|feedback|questions|digitalteam)/i;\n\nconst HOSTING_OR_SOCIAL = new Set([\n  'podbean.com', 'simplecast.com', 'spotify.com', 'anchor.fm', 'buzzsprout.com',\n  'libsyn.com', 'transistor.fm', 'captivate.fm', 'megaphone.fm', 'art19.com',\n  'spreaker.com', 'audioboom.com', 'soundcloud.com', 'substack.com', 'apple.com',\n  'youtube.com', 'linkedin.com', 'instagram.com', 'twitter.com', 'x.com',\n  'facebook.com', 'linktr.ee', 'rss.com', 'omny.fm', 'acast.com', 'redcircle.com'\n]);\n\nfunction classifyEmail(email) {\n  if (!email || !email.includes('@')) return 'missing';\n  const [local, domain] = email.trim().toLowerCase().split('@');\n  if (FREEMAIL_DOMAINS.has(domain)) return 'freemail';\n  const base = local.replace(/[._+-].*$/, '');\n  if (ROLE_EXACT.has(local) || ROLE_EXACT.has(base) || ROLE_PREFIX_RE.test(local)) return 'role_inbox';\n  return 'named_business';\n}\n\nfunction extractCustomDomain(url) {\n  if (!url) return null;\n  try {\n    const host = new URL(url).hostname.toLowerCase().replace(/^www\\./, '');\n    for (const h of HOSTING_OR_SOCIAL) {\n      if (host === h || host.endsWith('.' + h)) return null;\n    }\n    return host;\n  } catch {\n    return null;\n  }\n}\n\nconst podcasts = [];\nconst domainSet = new Set();\n\nfor (const item of $input.all()) {\n  const d = item.json || {};\n  if (!d.qualified || !d.primaryEmail) continue;\n  const websiteDomain = extractCustomDomain(d.websiteUrl);\n  if (websiteDomain) domainSet.add(websiteDomain);\n\n  podcasts.push({\n    podcastName: d.podcastName || '',\n    hostName: d.hostName || '',\n    primaryEmail: d.primaryEmail,\n    emailBucket: classifyEmail(d.primaryEmail),\n    emailSource: d.emailSource || 'unknown',\n    smtpVerified: false,\n    hasSponsorSignal: Boolean(d.hasSponsorSignal),\n    detectedPromoCodes: Array.isArray(d.detectedPromoCodes) ? d.detectedPromoCodes.join(', ') : '',\n    isInterviewShow: Boolean(d.isInterviewShow),\n    cadenceLabel: d.cadenceLabel || '',\n    daysSinceLastEpisode: d.daysSinceLastEpisode ?? null,\n    outreachScore: d.outreachScore ?? 0,\n    websiteUrl: d.websiteUrl || '',\n    websiteDomain: websiteDomain || '',\n    pitchHook: d.pitchHook || ''\n  });\n}\n\nreturn [{\n  json: {\n    domains: Array.from(domainSet),\n    podcastCount: podcasts.length,\n    customDomainCount: domainSet.size,\n    podcasts\n  }\n}];"
+      },
+      "id": "code-extract-domains-03",
+      "name": "Classify Podcasts & Extract Domains",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-has-domains",
+              "leftValue": "={{ $json.customDomainCount }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-has-domains-03",
+      "name": "Any Custom Domains Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        820,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/seusunhao~bulk-domain-seo-geo-audit/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $json.domains, concurrency: 20, timeoutSecs: 6, maxHtmlKb: 750, checkContactPage: false, checkDkimCommonSelectors: true, includeFailedRows: true, onlyWithIssues: false }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "http-domain-03",
+      "name": "Step 2: Audit Show Domains",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1060,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const batchMeta = $('Classify Podcasts & Extract Domains').first()?.json || {};\nconst podcasts = Array.isArray(batchMeta.podcasts) ? batchMeta.podcasts : [];\n\nconst auditByDomain = new Map();\nfor (const item of $input.all()) {\n  const d = item.json || {};\n  if (d.domain) {\n    auditByDomain.set(String(d.domain).toLowerCase().replace(/^www\\./, ''), d);\n  }\n}\n\nconst merged = [];\nfor (const p of podcasts) {\n  const audit = p.websiteDomain ? auditByDomain.get(p.websiteDomain) : null;\n  merged.push({\n    json: {\n      podcastName: p.podcastName,\n      hostName: p.hostName,\n      primaryEmail: p.primaryEmail,\n      emailBucket: p.emailBucket,\n      emailSource: p.emailSource,\n      smtpVerified: p.smtpVerified,\n      hasSponsorSignal: p.hasSponsorSignal,\n      detectedPromoCodes: p.detectedPromoCodes,\n      isInterviewShow: p.isInterviewShow,\n      cadenceLabel: p.cadenceLabel,\n      daysSinceLastEpisode: p.daysSinceLastEpisode,\n      outreachScore: p.outreachScore,\n      websiteDomain: p.websiteDomain || '(hosting_or_none)',\n      siteStatus: audit ? audit.status : 'not_audited',\n      siteHealthScore: audit?.healthScore ?? null,\n      siteLeadPriorityScore: audit?.leadPriorityScore ?? null,\n      siteCms: audit?.cms || '',\n      siteTechStack: Array.isArray(audit?.techStack) ? audit.techStack.join(', ') : '',\n      siteDmarcPolicy: audit?.dmarcPolicy || '',\n      siteSpfPolicy: audit?.spfPolicy || '',\n      siteHasLlmsTxt: audit ? Boolean(audit.hasLlmsTxt) : null,\n      siteAiBotsBlocked: Array.isArray(audit?.aiBotsBlocked) ? audit.aiBotsBlocked.join(', ') : '',\n      siteIssuesSummary: audit?.issuesSummary || '',\n      podcastPitchHook: p.pitchHook,\n      siteIcebreakerHook: audit?.icebreakerHook || ''\n    }\n  });\n}\n\nreturn merged;"
+      },
+      "id": "code-merge-03",
+      "name": "Join Podcast + Domain Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Enriched_Podcast_Domain_Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "sheets-enriched-03",
+      "name": "Append Enriched Rows to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configure Niche Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Niche Keywords": {
+      "main": [
+        [
+          {
+            "node": "Step 1: Fetch Active Podcasts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Step 1: Fetch Active Podcasts": {
+      "main": [
+        [
+          {
+            "node": "Classify Podcasts & Extract Domains",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Podcasts & Extract Domains": {
+      "main": [
+        [
+          {
+            "node": "Any Custom Domains Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Custom Domains Found?": {
+      "main": [
+        [
+          {
+            "node": "Step 2: Audit Show Domains",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Step 2: Audit Show Domains": {
+      "main": [
+        [
+          {
+            "node": "Join Podcast + Domain Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Join Podcast + Domain Audit": {
+      "main": [
+        [
+          {
+            "node": "Append Enriched Rows to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

@@ -1,0 +1,338 @@
+{
+  "name": "Podcast Outreach Leads (Apify -> Email Classifier -> Google Sheets)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Podcast Outreach Leads -> Filtered Google Sheets\n\n**Setup (2 minutes):**\n1. Set `APIFY_TOKEN` in your n8n environment variables (or replace the `Authorization` header with an n8n Header Auth credential).\n2. Edit the **Configure Search** node with 1–2 word Apple Podcasts keywords.\n3. Connect your Google Sheets credential and Sheet ID in the two **Append to Google Sheets** nodes.\n\n**Important data hygiene notes:**\n- Dead/zombie shows (>90 days) and no-email feeds are **$0 free** on `seusunhao/podcast-outreach-leads`.\n- RSS extraction does **not** perform SMTP verification. Run your exported list through an email verifier (MillionVerifier, NeverBounce, ZeroBounce, etc.) before sending cold outreach.\n- The Code node explicitly separates `named_business`, `role_inbox` (`info@`, `podcast@`, `media@`), and `freemail` (`gmail.com`) so you can tailor messaging instead of blasting generic inboxes.",
+        "height": 340,
+        "width": 480,
+        "color": 5
+      },
+      "id": "note-overview-01",
+      "name": "Setup & Data Hygiene Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        -260
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-manual-01",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-keywords",
+              "name": "keywords",
+              "value": "={{ [\"longevity\", \"marketing\"] }}",
+              "type": "array"
+            },
+            {
+              "id": "cfg-country",
+              "name": "country",
+              "value": "US",
+              "type": "string"
+            },
+            {
+              "id": "cfg-max-shows",
+              "name": "maxShowsPerKeyword",
+              "value": 25,
+              "type": "number"
+            },
+            {
+              "id": "cfg-active-days",
+              "name": "activeWithinDays",
+              "value": 90,
+              "type": "number"
+            },
+            {
+              "id": "cfg-only-biz",
+              "name": "onlyBusinessEmails",
+              "value": false,
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-config-01",
+      "name": "Configure Search",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        100,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/seusunhao~podcast-outreach-leads/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ keywords: $json.keywords, country: $json.country, maxShowsPerKeyword: $json.maxShowsPerKeyword, activeWithinDays: $json.activeWithinDays, onlyBusinessEmails: $json.onlyBusinessEmails, includeUnqualifiedRows: false }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "http-apify-podcast-01",
+      "name": "Run Apify Podcast Actor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const FREEMAIL_DOMAINS = new Set([\n  'gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com',\n  'outlook.com', 'hotmail.com', 'live.com', 'icloud.com',\n  'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com'\n]);\n\nconst ROLE_EXACT = new Set([\n  'info', 'hello', 'hi', 'hey', 'contact', 'podcast', 'podcasts', 'show', 'shows',\n  'team', 'support', 'media', 'press', 'sales', 'marketing', 'admin', 'office',\n  'booking', 'bookings', 'ads', 'advertising', 'sponsorship', 'sponsorships',\n  'sponsors', 'partners', 'partnerships', 'editorial', 'news', 'pr', 'help',\n  'studio', 'production', 'producer', 'producers', 'inquiries', 'inquiry',\n  'general', 'mail', 'email', 'business', 'connect', 'feedback', 'questions',\n  'ask', 'listeners', 'community', 'radio', 'audio', 'network', 'hq', 'ops',\n  'growth', 'collab', 'collaborate', 'guest', 'guests', 'pitch', 'pitches',\n  'submissions', 'submit', 'events', 'social', 'content', 'brand',\n  'communications', 'comms', 'relations', 'customerservice', 'clientservices',\n  'customercare', 'service', 'services', 'helpdesk', 'inbox', 'talk', 'listen',\n  'newsletter', 'subscribe', 'host', 'hosts', 'digitalteam', 'podcastmanagement',\n  'ourideas'\n]);\n\nconst ROLE_PREFIX_RE = /^(info|hello|contact|podcast|support|media|press|team|sales|marketing|booking|sponsor|partner|editorial|studio|production|inquir|customer|help|admin|office|ask|radio|guest|pitch|news|pr|collab|business|connect|feedback|questions|digitalteam)/i;\n\nfunction classifyEmail(email) {\n  if (!email || !email.includes('@')) {\n    return { emailBucket: 'missing', emailDomain: '' };\n  }\n  const [local, domain] = email.trim().toLowerCase().split('@');\n  if (FREEMAIL_DOMAINS.has(domain)) {\n    return { emailBucket: 'freemail', emailDomain: domain };\n  }\n  const base = local.replace(/[._+-].*$/, '');\n  if (ROLE_EXACT.has(local) || ROLE_EXACT.has(base) || ROLE_PREFIX_RE.test(local)) {\n    return { emailBucket: 'role_inbox', emailDomain: domain };\n  }\n  return { emailBucket: 'named_business', emailDomain: domain };\n}\n\nfunction provenanceTier(source) {\n  if (source === 'itunes_email') return 'high';\n  if (source === 'managing_editor' || source === 'channel_description') return 'medium';\n  if (source === 'episode_notes') return 'low';\n  return 'unknown';\n}\n\nconst results = [];\nfor (const item of $input.all()) {\n  const d = item.json || {};\n  if (!d.qualified || !d.primaryEmail) continue;\n\n  const { emailBucket, emailDomain } = classifyEmail(d.primaryEmail);\n  const emailProvenanceTier = provenanceTier(d.emailSource);\n  const outreachLane = d.hasSponsorSignal\n    ? 'sponsor_pitch'\n    : (d.isInterviewShow ? 'guest_pitch' : 'monitor_only');\n\n  results.push({\n    json: {\n      podcastName: d.podcastName || '',\n      hostName: d.hostName || '',\n      primaryEmail: d.primaryEmail,\n      emailBucket,\n      emailDomain,\n      emailSource: d.emailSource || 'unknown',\n      emailProvenanceTier,\n      smtpVerified: false,\n      outreachLane,\n      outreachScore: d.outreachScore ?? 0,\n      hasSponsorSignal: Boolean(d.hasSponsorSignal),\n      detectedPromoCodes: Array.isArray(d.detectedPromoCodes) ? d.detectedPromoCodes.join(', ') : '',\n      sponsorDomains: Array.isArray(d.sponsorDomains) ? d.sponsorDomains.join(', ') : '',\n      isInterviewShow: Boolean(d.isInterviewShow),\n      cadenceLabel: d.cadenceLabel || '',\n      daysSinceLastEpisode: d.daysSinceLastEpisode ?? null,\n      latestEpisodeDate: d.latestEpisodeDate || '',\n      genre: d.genre || '',\n      websiteUrl: d.websiteUrl || '',\n      applePodcastUrl: d.applePodcastUrl || '',\n      pitchHook: d.pitchHook || '',\n      auditedAt: d.auditedAt || new Date().toISOString()\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "code-classify-01",
+      "name": "Classify Emails & Provenance",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-sponsor-signal",
+              "leftValue": "={{ $json.hasSponsorSignal }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-sponsor-01",
+      "name": "Has Sponsor Signal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        820,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-interview-show",
+              "leftValue": "={{ $json.isInterviewShow }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-interview-01",
+      "name": "Is Guest / Interview Show?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1060,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sponsor_Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "sheets-sponsor-01",
+      "name": "Append to Sponsor_Leads Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Guest_Pitch_Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "sheets-guest-01",
+      "name": "Append to Guest_Pitch_Leads Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        280
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configure Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Search": {
+      "main": [
+        [
+          {
+            "node": "Run Apify Podcast Actor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Apify Podcast Actor": {
+      "main": [
+        [
+          {
+            "node": "Classify Emails & Provenance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Emails & Provenance": {
+      "main": [
+        [
+          {
+            "node": "Has Sponsor Signal?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Sponsor Signal?": {
+      "main": [
+        [
+          {
+            "node": "Append to Sponsor_Leads Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is Guest / Interview Show?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Guest / Interview Show?": {
+      "main": [
+        [
+          {
+            "node": "Append to Guest_Pitch_Leads Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
