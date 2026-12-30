@@ -55,9 +55,9 @@ Built on standard core n8n nodes only (`HTTP Request`, `Code`, `If`, `Set`, `Goo
 4. **Connect Google Sheets:** Open the Google Sheets node(s), select your OAuth2 credential, paste your Spreadsheet ID, and create tabs matching the node names (`Sponsor_Leads`, `Guest_Pitch_Leads`, `Audit_Priority_Leads`, `Healthy_Or_Blocked_Log`, or `Enriched_Podcast_Domain_Leads`).
 5. Click **Test Workflow**.
 
-> **Want to test the data in your browser before importing n8n?** Try the two pre-configured public Apify Tasks (1 click, no setup):
-> - [Longevity Podcast Sponsor Leads (Preset Task)](https://apify.com/seusunhao/longevity-podcast-sponsor-leads)
-> - [SaaS SEO, GEO & DMARC Audit (Preset Task)](https://apify.com/seusunhao/saas-seo-geo-dmarc-audit)
+> **Want to test the data in your browser before importing n8n?** Run the two Actors directly on Apify:
+> - [Podcast Outreach Leads](https://apify.com/seusunhao/podcast-outreach-leads)
+> - [Bulk Domain SEO, GEO & Tech Audit](https://apify.com/seusunhao/bulk-domain-seo-geo-audit)
 
 ---
 
